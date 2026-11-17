@@ -98,7 +98,7 @@ ensure_services() {
   ensure_hermes_gh_cli
 }
 
-# Host-side: mirror macOS clipboard PNGs into data/clipboard for container stubs.
+# Host-side: mirror macOS clipboard PNG + text into data/clipboard for container stubs.
 ensure_clipboard_bridge() {
   [[ "$(uname -s)" == "Darwin" ]] || return 0
   mkdir -p "$AGENTS_DIR/data/clipboard"
@@ -252,12 +252,12 @@ if ! docker ps --format '{{.Names}}' | grep -qx agents; then
   ensure_services
 fi
 
-# Screenshot paste: host bridge → xclip/wl-paste stubs (Claude + Cursor CLI + OpenCode).
+# Clipboard: host bridge → xclip/wl-paste stubs (Claude + Cursor CLI + OpenCode + Pi).
 # cmux notifications: host cmux-bridge → container `cmux` stub.
 # DISPLAY=:0 is a no-op for Claude; Cursor only probes clipboard when DISPLAY is set.
 # Keep the TUI path on "$@" — empty-array expansion breaks `set -u` on macOS bash 3.2.
 case "$cmd" in
-  claude|agent|cursor-agent|opencode)
+  claude|agent|cursor-agent|opencode|pi)
     ensure_clipboard_bridge
     ensure_cmux_bridge
     exec "${COMPOSE[@]}" exec -it -w "$workdir" \

@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Minimal wl-copy stub: forwards text to the host bridge (text.out → pbcopy).
+set -u
+
+CLIP_DIR="${AGENTS_CLIPBOARD_DIR:-/var/agents-clipboard}"
+TEXT="${CLIP_DIR}/text.txt"
+TEXT_OUT="${CLIP_DIR}/text.out"
+type=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --type|-t)
+      shift
+      type="${1:-}"
+      [[ $# -gt 0 ]] && shift
+      ;;
+    *)
+      shift
+      ;;
+  esac
+done
+
+case "$type" in
+  ""|text/plain|text/plain\;charset=utf-8|text|UTF8_STRING|STRING) ;;
+  *) exit 1 ;;
+esac
+
+tmp_out="${TEXT_OUT}.tmp.$$"
+cat >"$tmp_out" || exit 1
+mv -f "$tmp_out" "$TEXT" || exit 1
+cp -f "$TEXT" "${TEXT_OUT}.tmp.$$" && mv -f "${TEXT_OUT}.tmp.$$" "$TEXT_OUT"

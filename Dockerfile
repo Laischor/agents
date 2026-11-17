@@ -108,18 +108,18 @@ RUN arch="$(dpkg --print-architecture)" \
 # Ensure PATH survives login shells (bash -l)
 RUN printf '%s\n' 'export PATH="/root/.local/bin:$PATH"' > /etc/profile.d/agents-path.sh
 
-# Fake clipboard tools: host clipboard-bridge.sh writes PNGs here; Claude paste reads them
+# Fake clipboard tools: host clipboard-bridge.sh syncs PNG + text; agents read them
 ENV AGENTS_CLIPBOARD_DIR=/var/agents-clipboard \
     AGENTS_GPU_DIR=/var/agents-gpu \
     AGENTS_CMUX_DIR=/var/agents-cmux
-COPY clipboard/xclip clipboard/wl-paste /usr/local/bin/
+COPY clipboard/xclip clipboard/wl-paste clipboard/wl-copy /usr/local/bin/
 COPY bin/wrap-serve.sh /usr/local/bin/wrap-serve
 COPY wrap/ /usr/local/share/wrap/
 # Host GPU bridge shims (Blender/Godot run on macOS via gpu-bridge.sh)
 COPY bin/gpu-job bin/blender bin/godot /usr/local/bin/
 # Host cmux bridge stub (notifications/sounds via cmux-bridge.sh on macOS)
 COPY bin/cmux bin/cmux-agent-hook /usr/local/bin/
-RUN chmod +x /usr/local/bin/xclip /usr/local/bin/wl-paste \
+RUN chmod +x /usr/local/bin/xclip /usr/local/bin/wl-paste /usr/local/bin/wl-copy \
       /usr/local/bin/wrap-serve \
       /usr/local/bin/gpu-job /usr/local/bin/blender /usr/local/bin/godot \
       /usr/local/bin/cmux /usr/local/bin/cmux-agent-hook \

@@ -113,13 +113,13 @@ On macOS, `gh auth login` stores the OAuth token in the **Keychain**, not in `~/
 
 Git in the container uses `/etc/gitconfig` for `safe.directory *` and `credential.helper = !gh auth git-credential`. Host `~/.gitconfig` is mounted at `/etc/gitconfig.host` (read-only) so only `user.name` / `user.email` are copied into the container — not macOS credential helpers that clear the chain or point at `/opt/homebrew/bin/gh`. On the host you can use the same pathless helper: `helper = !gh auth git-credential`.
 
-## Screenshot paste (Claude + Cursor + OpenCode)
+## Clipboard paste + copy (Claude + Cursor + OpenCode + Pi)
 
-Docker cannot read the macOS clipboard. A small host bridge mirrors clipboard PNGs into `data/clipboard/`; stubs for `xclip` / `wl-paste` inside the container serve them to Claude Code, the Cursor CLI (`agent`), and OpenCode.
+Docker cannot read the macOS clipboard. A small host bridge mirrors clipboard PNGs and text into `data/clipboard/`; stubs for `xclip` / `wl-paste` / `wl-copy` inside the container serve them to Claude Code, the Cursor CLI (`agent`), OpenCode and Pi. Text copied inside the container is pushed back to the macOS clipboard (`pbcopy`) by the same bridge.
 
-- Starts automatically with `dagent` / `dclaude` / `dopencode` (or: `agents clipboard-bridge --daemon`)
+- Starts automatically with `dagent` / `dclaude` / `dopencode` / `dpi` (or: `agents clipboard-bridge --daemon`)
 - Copy a screenshot to the clipboard, then paste with **Ctrl+V** (not Cmd+V)
-- Cursor needs a dummy `DISPLAY` (set in Compose / `run.sh`) so it will call the stubs
+- Cursor and Pi need a dummy `DISPLAY` (set in Compose / `run.sh`) so they will call the stubs
 - Status / stop: `agents clipboard-bridge --status` · `agents clipboard-bridge --stop`
 
 ## cmux notifications / sounds
@@ -266,7 +266,7 @@ Configs/auth live on the host under `./data/` and survive rebuilds:
 | `data/claude/`         | `/root/.claude` (`CLAUDE_CONFIG_DIR`) |
 | `data/opencode/`       | `/root/.local/share/opencode` (auth + sessions) |
 | `data/opencode-config/`| `/root/.config/opencode` |
-| `data/clipboard/`      | `/var/agents-clipboard` (host PNG bridge for Claude/Cursor/OpenCode paste) |
+| `data/clipboard/`      | `/var/agents-clipboard` (host PNG + text bridge for Claude/Cursor/OpenCode/Pi) |
 | `data/gpu/`            | `/var/agents-gpu` (host Blender/Godot job queue via gpu-bridge) |
 | `data/cmux/`           | `/var/agents-cmux` (host cmux notify/hooks queue via cmux-bridge) |
 | `data/hermes/`         | Hermes home: gateway `/opt/data` |

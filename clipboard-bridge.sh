@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Mirror macOS clipboard images into data/clipboard/image.png for the agents container.
-# Claude Code / Cursor CLI inside Docker read them via the xclip/wl-paste stubs.
+# Mirror macOS clipboard image + text into data/clipboard for the agents container.
+# Claude Code / Cursor CLI / Pi inside Docker read them via the xclip/wl-paste stubs.
 # Usage: ./clipboard-bridge.sh           # foreground
 #        ./clipboard-bridge.sh --daemon  # background (PID in data/clipboard/bridge.pid)
 
@@ -10,6 +10,10 @@ AGENTS_DIR="$(cd "$(dirname "$0")" && pwd)"
 CLIP_DIR="${AGENTS_CLIPBOARD_DIR:-$AGENTS_DIR/data/clipboard}"
 IMG="$CLIP_DIR/image.png"
 TMP="$CLIP_DIR/image.png.tmp"
+TEXT="$CLIP_DIR/text.txt"
+TEXT_TMP="$CLIP_DIR/text.txt.tmp"
+TEXT_IN="$CLIP_DIR/text.out"
+TEXT_WORK="$CLIP_DIR/text.out.processing"
 PIDFILE="$CLIP_DIR/bridge.pid"
 LOGFILE="$CLIP_DIR/bridge.log"
 INTERVAL="${AGENTS_CLIPBOARD_INTERVAL:-0.4}"
@@ -41,7 +45,7 @@ close access fRef
 APPLESCRIPT
 }
 
-sync_once() {
+sync_image_from_host() {
   if write_png_from_clipboard "$TMP"; then
     mv -f "$TMP" "$IMG"
   else
@@ -49,12 +53,40 @@ sync_once() {
   fi
 }
 
+sync_text_from_container() {
+  [[ -f "$TEXT_IN" ]] || return 0
+  # Rename first so a concurrent container copy creates a fresh text.out.
+  mv -f "$TEXT_IN" "$TEXT_WORK" 2>/dev/null || return 0
+  pbcopy <"$TEXT_WORK" 2>/dev/null || true
+  rm -f "$TEXT_WORK"
+}
+
+sync_text_from_host() {
+  # pbpaste is empty when the clipboard holds no text (e.g. image-only).
+  if pbpaste >"$TEXT_TMP" 2>/dev/null; then
+    if [[ -s "$TEXT_TMP" ]]; then
+      cmp -s "$TEXT_TMP" "$TEXT" || mv -f "$TEXT_TMP" "$TEXT"
+      rm -f "$TEXT_TMP"
+    else
+      rm -f "$TEXT_TMP"
+    fi
+  else
+    rm -f "$TEXT_TMP"
+  fi
+}
+
+sync_once() {
+  sync_text_from_container
+  sync_image_from_host
+  sync_text_from_host
+}
+
 run_loop() {
   mkdir -p "$CLIP_DIR"
   # shellcheck disable=SC2064
-  trap 'rm -f "$TMP"; [[ -f "$PIDFILE" ]] && [[ "$(cat "$PIDFILE" 2>/dev/null)" == "$$" ]] && rm -f "$PIDFILE"' EXIT
+  trap 'rm -f "$TMP" "$TEXT_TMP"; [[ -f "$PIDFILE" ]] && [[ "$(cat "$PIDFILE" 2>/dev/null)" == "$$" ]] && rm -f "$PIDFILE"' EXIT
   echo $$ >"$PIDFILE"
-  log "clipboard-bridge watching macOS clipboard → $IMG (interval ${INTERVAL}s)"
+  log "clipboard-bridge watching macOS clipboard → $IMG + $TEXT (interval ${INTERVAL}s)"
   while true; do
     sync_once || true
     sleep "$INTERVAL"
@@ -121,9 +153,12 @@ Usage: $(basename "$0") [--daemon|--stop|--status|--foreground]
 
 Mirrors macOS clipboard PNGs into:
   $IMG
+and plain text into:
+  $TEXT
 
-The agents container exposes this via xclip/wl-paste stubs so Claude Code
-and the Cursor CLI can Ctrl+V screenshots (Cmd+V does not work in the TUI).
+Copies made inside the container (text.out) are pushed to the macOS clipboard.
+The agents container exposes this via xclip/wl-paste/wl-copy stubs so Claude
+Code, Cursor CLI and Pi can copy/paste text and Ctrl+V screenshots.
 EOF
     exit 0
     ;;

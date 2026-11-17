@@ -1,18 +1,23 @@
 #!/usr/bin/env bash
-# Minimal xclip stub: serve host-synced PNG for Claude/Cursor image paste.
-# Real clipboard lives on macOS; clipboard-bridge.sh writes AGENTS_CLIPBOARD_DIR/image.png.
+# Minimal xclip stub: host-synced PNG plus text for Claude/Cursor/Pi.
+# Real clipboard lives on macOS; clipboard-bridge.sh syncs image.png and text.txt.
 set -u
 
 CLIP_DIR="${AGENTS_CLIPBOARD_DIR:-/var/agents-clipboard}"
 IMG="${CLIP_DIR}/image.png"
+TEXT="${CLIP_DIR}/text.txt"
+TEXT_OUT="${CLIP_DIR}/text.out"
 
 has_image() {
   [[ -f "$IMG" && -s "$IMG" ]]
 }
 
-target=""
-mode="out"
+has_text() {
+  [[ -f "$TEXT" ]]
+}
 
+target=""
+mode=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -selection|-s)
@@ -42,22 +47,49 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+[[ -n "$mode" ]] || { [[ -t 0 ]] && mode="out" || mode="in"; }
+# TARGETS is a query; never treat it as a write even when stdin is a closed pipe.
+[[ "$target" == "TARGETS" ]] && mode="out"
+
 if [[ "$mode" == "in" ]]; then
-  # Writes into the container are not forwarded to macOS.
-  exit 1
+  # Forward the text to the host bridge (text.out → pbcopy); keep a local copy for reads.
+  tmp_out="${TEXT_OUT}.tmp.$$"
+  cat >"$tmp_out" || exit 1
+  mv -f "$tmp_out" "$TEXT" || exit 1
+  cp -f "$TEXT" "${TEXT_OUT}.tmp.$$" && mv -f "${TEXT_OUT}.tmp.$$" "$TEXT_OUT"
+  exit 0
 fi
 
 case "$target" in
   TARGETS)
+    status=1
+    if has_text; then
+      printf '%s\n' "text/plain"
+      status=0
+    fi
     if has_image; then
       printf '%s\n' "image/png"
-      exit 0
+      status=0
     fi
-    exit 1
+    exit "$status"
     ;;
   image/png|image/jpeg|image/jpg|image/gif|image/webp|image/bmp)
     if has_image; then
       cat "$IMG"
+      exit 0
+    fi
+    exit 1
+    ;;
+  text/plain|text/plain\;charset=utf-8|UTF8_STRING|STRING|TEXT)
+    if has_text; then
+      cat "$TEXT"
+      exit 0
+    fi
+    exit 1
+    ;;
+  "")
+    if has_text; then
+      cat "$TEXT"
       exit 0
     fi
     exit 1

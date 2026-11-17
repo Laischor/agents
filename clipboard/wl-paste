@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
-# Minimal wl-paste stub: serve host-synced PNG for Claude/Cursor image paste.
+# Minimal wl-paste stub: host-synced PNG plus text for Claude/Cursor/Pi.
 set -u
 
 CLIP_DIR="${AGENTS_CLIPBOARD_DIR:-/var/agents-clipboard}"
 IMG="${CLIP_DIR}/image.png"
+TEXT="${CLIP_DIR}/text.txt"
 
 has_image() {
   [[ -f "$IMG" && -s "$IMG" ]]
+}
+
+has_text() {
+  [[ -f "$TEXT" ]]
 }
 
 list_only=0
@@ -33,21 +38,43 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ "$list_only" -eq 1 ]]; then
+  status=1
+  if has_text; then
+    printf '%s\n' "text/plain"
+    status=0
+  fi
   if has_image; then
     printf '%s\n' "image/png"
-    exit 0
+    status=0
   fi
-  exit 1
-fi
-
-if ! has_image; then
-  exit 1
+  exit "$status"
 fi
 
 case "$type" in
-  ""|image/png|image/jpeg|image/jpg|image/gif|image/webp|image/bmp)
-    cat "$IMG"
-    exit 0
+  text/plain|text/plain\;charset=utf-8|text|TEXT|UTF8_STRING|STRING)
+    if has_text; then
+      cat "$TEXT"
+      exit 0
+    fi
+    exit 1
+    ;;
+  image/png|image/jpeg|image/jpg|image/gif|image/webp|image/bmp)
+    if has_image; then
+      cat "$IMG"
+      exit 0
+    fi
+    exit 1
+    ;;
+  "")
+    if has_image; then
+      cat "$IMG"
+      exit 0
+    fi
+    if has_text; then
+      cat "$TEXT"
+      exit 0
+    fi
+    exit 1
     ;;
   *)
     exit 1
