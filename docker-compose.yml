@@ -156,6 +156,8 @@ services:
       # Container is root; Claude Code refuses --dangerously-skip-permissions
       # unless it knows it is already sandboxed.
       IS_SANDBOX: "1"
+      # claude -p (wrap): background subagents survive past the default 10 min after the turn (0 = no limit)
+      CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: ${CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS:-0}
       # Claude caveman SessionStart default (lite|full|ultra|…)
       CAVEMAN_DEFAULT_MODE: ultra
       # Host clipboard-bridge.sh → stubs (xclip/wl-paste) for screenshot paste
