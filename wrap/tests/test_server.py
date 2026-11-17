@@ -322,5 +322,71 @@ class TranscriptBindingTest(_PiHomeMixin):
             server.SESSIONS.pop(sess["id"], None)
 
 
+class SearchHistoryTest(_PiHomeMixin):
+    def setUp(self) -> None:
+        super().setUp()
+        self._sessions = dict(server.SESSIONS)
+        self._hidden = set(server.HIDDEN)
+        self._pinned = list(server.PINNED)
+        server.SESSIONS.clear()
+        server.HIDDEN.clear()
+        server.PINNED.clear()
+        self._projects = mock.patch.object(
+            server, "list_projects", return_value=[{"path": str(self.cwd)}]
+        )
+        self._projects.start()
+        self._oc = mock.patch.object(server.oc, "history_rows", return_value=[])
+        self._oc.start()
+        self._hm = mock.patch.object(server.hm, "history_rows", return_value=[])
+        self._hm.start()
+
+    def tearDown(self) -> None:
+        self._hm.stop()
+        self._oc.stop()
+        self._projects.stop()
+        server.SESSIONS.clear()
+        server.SESSIONS.update(self._sessions)
+        server.HIDDEN.clear()
+        server.HIDDEN.update(self._hidden)
+        server.PINNED[:] = self._pinned
+        super().tearDown()
+
+    def _add(self, prompt: str, reply: str, mtime: float) -> str:
+        sid = str(uuidlib.uuid4())
+        path = self.add_pi_session(sid, pi_records(prompt, reply))
+        os.utime(path, (mtime, mtime))
+        return sid
+
+    def test_title_match_ranks_before_newer_body_match(self) -> None:
+        old = self._add("Ladereihenfolge Quelle und Vergleich", "ok", 1_000)
+        new = self._add("unrelated question", "we fixed the ladereihenfolge bug", 2_000)
+        hits = server.search_history("ladereihenfolge")
+        ids = [h["native_id"] for h in hits]
+        self.assertEqual(ids, [old, new])
+        self.assertTrue(hits[0]["title"].lower().startswith("ladereihenfolge"))
+        self.assertIn("ladereihenfolge", hits[1]["snippet"].lower())
+
+    def test_tool_output_only_match_is_ignored(self) -> None:
+        sid = str(uuidlib.uuid4())
+        recs = pi_records("unrelated question", "I will read the file.")
+        recs.append(
+            {
+                "type": "message",
+                "message": {
+                    "role": "toolResult",
+                    "content": [
+                        {"type": "text", "text": "ship_pos.order // ladereihenfolge"}
+                    ],
+                },
+            }
+        )
+        self.add_pi_session(sid, recs)
+        self.assertEqual(server.search_history("ladereihenfolge"), [])
+
+    def test_query_shorter_than_two_chars_is_empty(self) -> None:
+        self._add("a", "a", 1_000)
+        self.assertEqual(server.search_history("a"), [])
+
+
 if __name__ == "__main__":
     unittest.main()

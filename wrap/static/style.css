@@ -190,6 +190,12 @@ h2 {
   max-width: 100%;
   opacity: 0.85;
 }
+#sessions mark, #closed mark {
+  background: rgba(214, 171, 88, 0.28);
+  color: var(--ink);
+  border-radius: 3px;
+  padding: 0 1px;
+}
 #closed li.has-drop, #sessions li.has-actions, #closed li.has-actions {
   display: flex;
   align-items: stretch;

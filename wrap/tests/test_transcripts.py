@@ -485,5 +485,73 @@ class InjectedUserTest(unittest.TestCase):
         )
 
 
+class ScanTranscriptTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="wrap-tr-scan-"))
+        self.path = self.tmp / "scan.jsonl"
+
+    def _write(self, records: list[dict]) -> None:
+        write_jsonl(self.path, records)
+
+    def test_matches_user_message_text(self) -> None:
+        self._write(
+            [
+                {
+                    "type": "message",
+                    "message": {
+                        "role": "user",
+                        "content": [{"type": "text", "text": "why is Ladereihenfolge null"}],
+                    },
+                }
+            ]
+        )
+        found, snippet = tr.scan_transcript(self.path, "ladereihenfolge")
+        self.assertTrue(found)
+        self.assertIn("Ladereihenfolge", snippet)
+
+    def test_ignores_tool_output_and_system_prompt(self) -> None:
+        self._write(
+            [
+                {
+                    "type": "message",
+                    "message": {
+                        "role": "system",
+                        "content": "Always search the repo for ladereihenfolge.",
+                    },
+                },
+                {
+                    "type": "message",
+                    "message": {
+                        "role": "assistant",
+                        "content": [{"type": "text", "text": "I will look."}],
+                    },
+                },
+                {
+                    "type": "message",
+                    "message": {
+                        "role": "toolResult",
+                        "content": [
+                            {"type": "text", "text": "WaScan.php:12 ship_pos.order // ladereihenfolge"}
+                        ],
+                    },
+                },
+                {
+                    "type": "message",
+                    "message": {
+                        "role": "user",
+                        "content": [{"type": "text", "text": "unrelated question"}],
+                    },
+                },
+            ]
+        )
+        found, snippet = tr.scan_transcript(self.path, "ladereihenfolge")
+        self.assertFalse(found)
+        self.assertEqual(snippet, "")
+
+    def test_short_query_and_missing_file(self) -> None:
+        self.assertEqual(tr.scan_transcript(self.path, "a"), (False, ""))
+        self.assertEqual(tr.scan_transcript(self.tmp / "nope.jsonl", "hello"), (False, ""))
+
+
 if __name__ == "__main__":
     unittest.main()

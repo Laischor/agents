@@ -2449,7 +2449,7 @@ def search_history(query: str, limit: int = 40) -> list[dict[str, Any]]:
         host_projects=HOST_PROJECTS,
         skip=skip,
         limit=2000,
-        titles=False,
+        titles=True,
     )
     try:
         oc_rows = oc.history_rows(projects, skip=oc_skip, limit=2000)
@@ -2461,16 +2461,6 @@ def search_history(query: str, limit: int = 40) -> list[dict[str, Any]]:
         hm_rows = []
     merged = cli + oc_rows + hm_rows
     merged.sort(key=lambda item: float(item.get("updated") or 0), reverse=True)
-    registry = tr.claude_registry_names(CLAUDE_HOME)
-    for item in merged:
-        if item.get("title") or str(item.get("agent") or "") != "claude":
-            continue
-        named = registry.get(str(item.get("native_id") or "")) or {}
-        if str(named.get("nameSource") or "") != "user":
-            continue
-        title = str(named.get("name") or "").strip()
-        if title and not tr.is_wrap_default_title(title):
-            item["title"] = title
     hits: list[dict[str, Any]] = []
     rest: list[dict[str, Any]] = []
     for item in merged:
@@ -2502,7 +2492,15 @@ def search_history(query: str, limit: int = 40) -> list[dict[str, Any]]:
         _fill_history_title(row)
         key = (str(row.get("agent") or ""), str(row.get("native_id") or ""))
         row["pinned"] = key in pinned
-    hits.sort(key=lambda item: (not item.get("pinned"), -float(item.get("updated") or 0)))
+    # Title matches describe the session; body matches only mention the query.
+    # Rank title hits first so a search reads as relevant, not as noise.
+    hits.sort(
+        key=lambda item: (
+            not item.get("pinned"),
+            q not in str(item.get("title") or "").lower(),
+            -float(item.get("updated") or 0),
+        )
+    )
     return hits
 
 

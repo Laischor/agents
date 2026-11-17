@@ -1330,8 +1330,8 @@ def _snippet_around(text: str, query: str, max_snippet: int) -> str:
     if i < 0:
         text = re.sub(r"\s+", " ", text).strip()
         return text[:max_snippet]
-    start = max(0, i - 40)
-    end = min(len(text), i + len(query) + 80)
+    start = max(0, i - 18)
+    end = min(len(text), i + len(query) + 90)
     chunk = re.sub(r"\s+", " ", text[start:end]).strip()
     if start:
         chunk = "…" + chunk
@@ -1341,7 +1341,19 @@ def _snippet_around(text: str, query: str, max_snippet: int) -> str:
 
 
 def _record_search_text(rec: dict[str, Any]) -> str:
+    """User/assistant message text from one JSONL record.
+
+    System prompts, tool output and other metadata return "", so a hit means
+    the query is part of the conversation rather than harness noise.
+    """
     msg = rec.get("message") if isinstance(rec.get("message"), dict) else rec
+    role = ""
+    if isinstance(rec, dict):
+        role = str(rec.get("role") or "").strip().lower()
+    if not role and isinstance(msg, dict):
+        role = str(msg.get("role") or "").strip().lower()
+    if role and role not in ("user", "assistant", "human", "ai"):
+        return ""
     content = msg.get("content") if isinstance(msg, dict) else None
     if isinstance(content, str):
         return extract_user_query(content) or content
@@ -1357,37 +1369,29 @@ def _record_search_text(rec: dict[str, Any]) -> str:
 
 
 def scan_transcript(path: Path, query: str, max_snippet: int = 140) -> tuple[bool, str]:
-    """Case-insensitive scan of a JSONL transcript. Returns (hit, snippet)."""
+    """Case-insensitive search of user/assistant message text in a JSONL transcript.
+
+    Tool output and metadata are ignored: the search answers "which session
+    talked about this", not "which session's files contained this".
+    """
     q = (query or "").lower()
     if len(q) < 2 or not path.is_file():
         return False, ""
     try:
         with path.open("r", encoding="utf-8", errors="replace") as fh:
             for line in fh:
-                low = line.lower()
-                if q not in low:
+                if q not in line.lower():
                     continue
-                snippet = ""
                 try:
                     rec = json.loads(line)
                 except json.JSONDecodeError:
-                    rec = None
-                if isinstance(rec, dict):
-                    blob = _record_search_text(rec)
-                    if blob and q in blob.lower():
-                        snippet = _snippet_around(blob, q, max_snippet)
-                if not snippet:
-                    i = low.find(q)
-                    start = max(0, i - 48)
-                    end = min(len(line), i + len(q) + 96)
-                    chunk = re.sub(r"\\[ntr]|[{}\[\]\"]", " ", line[start:end])
-                    snippet = re.sub(r"\s+", " ", chunk).strip()
-                    if start:
-                        snippet = "…" + snippet
-                    if end < len(line):
-                        snippet += "…"
-                    snippet = snippet[:max_snippet]
-                return True, snippet
+                    continue
+                if not isinstance(rec, dict):
+                    continue
+                blob = _record_search_text(rec)
+                if not blob or q not in blob.lower():
+                    continue
+                return True, _snippet_around(blob, q, max_snippet)
     except OSError:
         return False, ""
     return False, ""

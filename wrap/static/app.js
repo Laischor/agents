@@ -71,6 +71,25 @@ function escapeHtml(s) {
     .replace(/>/g, "&gt;");
 }
 
+function highlightMatch(text, q) {
+  const s = String(text || "");
+  const needle = String(q || "").trim().toLowerCase();
+  if (!needle) return escapeHtml(s);
+  const low = s.toLowerCase();
+  let out = "";
+  let i = 0;
+  while (true) {
+    const j = low.indexOf(needle, i);
+    if (j < 0) {
+      out += escapeHtml(s.slice(i));
+      break;
+    }
+    out += escapeHtml(s.slice(i, j)) + "<mark>" + escapeHtml(s.slice(j, j + needle.length)) + "</mark>";
+    i = j + needle.length;
+  }
+  return out;
+}
+
 const MD_FENCE = "\0FENCE";
 
 function inlineMd(s) {
@@ -1350,12 +1369,12 @@ function sessionRow(s, onClick, onRemove) {
     busy = '<span class="busy">working</span> · ';
   }
   const snip = s.snippet
-    ? `<span class="sess-snip">${escapeHtml(s.snippet)}</span>`
+    ? `<span class="sess-snip">${highlightMatch(s.snippet, state.query)}</span>`
     : "";
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "sess-open";
-  btn.innerHTML = `<span class="sess-title">${escapeHtml(name)}</span><span class="sess-meta">${
+  btn.innerHTML = `<span class="sess-title">${highlightMatch(name, state.query)}</span><span class="sess-meta">${
     busy
   }${escapeHtml(bits.filter(Boolean).join(" · "))}</span>${snip}`;
   btn.addEventListener("click", onClick);
