@@ -202,23 +202,25 @@ ensure_host_home() {
 # bad guess: the LAN router (e.g. 192.168.0.1) normally does not answer DNS from
 # the bridge network, and 127.0.0.11 then waits on it until every lookup times out
 # — the container appears to have no internet while raw IP egress still works.
-# Candidates are collected from the host (scutil first, then DHCP, then public
-# resolvers) and probed from a throwaway container; only a resolver that answers
-# is written to .env. Re-run start.sh after a network switch.
+# Candidates: public resolvers first — reachable from every network and stable.
+# The host resolver (scutil/DHCP) is only a fallback: a LAN router answers from
+# the VM bridge network intermittently, which is exactly the daily-timeout bug
+# (one flaky answer passes a single-shot probe, then lookups stall later).
 dns_candidates() {
   local dev
   {
+    printf '1.1.1.1\n9.9.9.9\n8.8.8.8\n'
     scutil --dns 2>/dev/null | awk '/nameserver\[[0-9]+\]/{print $3}'
     for dev in $(networksetup -listallhardwareports 2>/dev/null | awk '/Device:/{print $2}'); do
       ipconfig getoption "$dev" domain_name_server 2>/dev/null || true
     done
-    printf '1.1.1.1\n8.8.8.8\n'
   } | tr ' ' '\n' \
     | awk -v stub=100.100.100.100 'NF && $1 != stub && $1 !~ /^127\./ && !seen[$1]++'
 }
 
 # Same path as the real container: --dns hands the server to 127.0.0.11, which
 # only fails over when the upstream answers, so a dead resolver fails the probe.
+# Two rounds: a resolver that answers once and then times out is rejected.
 dns_probe() {
   local server="$1" net=()
   [[ -n "$server" ]] || return 1
@@ -227,7 +229,8 @@ dns_probe() {
     net=(--network agents_default)
   fi
   docker run --rm "${net[@]}" --dns "$server" --entrypoint sh agents:local \
-    -c 'timeout 4 getent hosts example.com >/dev/null 2>&1' >/dev/null 2>&1
+    -c 'timeout 4 getent hosts example.com >/dev/null 2>&1 && \
+        timeout 4 getent hosts www.wikipedia.org >/dev/null 2>&1' >/dev/null 2>&1
 }
 
 ensure_agents_dns_dhcp() {
@@ -263,6 +266,30 @@ ensure_agents_dns_dhcp() {
   fi
   AGENTS_DNS_DHCP="$server"
   export AGENTS_DNS_DHCP
+}
+
+# A dead upstream costs ~4 s per lookup even when the second one answers
+# (127.0.0.11 asks in order, no parallel race). With Tailscale stopped the
+# MagicDNS stub is dead, so point both entries at the probed resolver instead.
+ensure_agents_dns_stub() {
+  load_env
+  local stub=100.100.100.100 envf="$AGENTS_DIR/.env" tmp
+  if ! tailscale status >/dev/null 2>&1; then
+    stub="${AGENTS_DNS_DHCP:-1.1.1.1}"
+  fi
+  if grep -q '^AGENTS_DNS_STUB=' "$envf" 2>/dev/null; then
+    tmp="$(mktemp)"
+    sed "s|^AGENTS_DNS_STUB=.*|AGENTS_DNS_STUB=$stub|" "$envf" >"$tmp"
+    mv "$tmp" "$envf"
+  else
+    {
+      printf '\n'
+      printf '# Tailscale MagicDNS stub im agents-Container — start.sh\n'
+      printf 'AGENTS_DNS_STUB=%s\n' "$stub"
+    } >>"$envf"
+  fi
+  AGENTS_DNS_STUB="$stub"
+  export AGENTS_DNS_STUB
 }
 
 # macOS Keychain holds the gh OAuth token; ~/.config/gh has no oauth_token.
@@ -403,6 +430,7 @@ start_agents() {
   ensure_data_dirs
   ensure_host_home
   ensure_agents_dns_dhcp
+  ensure_agents_dns_stub
   ensure_gh_token
   ensure_hermes_dashboard_auth
   ensure_hermes_uid

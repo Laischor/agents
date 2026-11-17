@@ -124,13 +124,14 @@ services:
     container_name: agents
     working_dir: ${HOST_PROJECTS}
     # Tailscale MagicDNS stub first so *.ts.net names resolve in-container.
-    # Docker's embedded resolver (127.0.0.11) falls over to the second entry when
-    # the stub SERVFAILs a public name, but only if that entry answers: a dead
-    # resolver (LAN router, e.g. 192.168.0.1) makes every lookup time out while
-    # raw IP egress keeps working. start.sh probes the candidates from a
-    # throwaway container and only writes a reachable one to .env.
+    # Docker's embedded resolver (127.0.0.11) asks in order, no parallel race, so
+    # a dead upstream costs ~4 s per lookup even when the second one answers —
+    # and with both dead (stale DHCP resolver + stopped Tailscale) every lookup
+    # takes ~16 s and times out, while raw IP egress still works. start.sh probes
+    # the candidates from a throwaway container and only writes a reachable one
+    # to AGENTS_DNS_DHCP; AGENTS_DNS_STUB falls back to it when Tailscale is down.
     dns:
-      - 100.100.100.100
+      - ${AGENTS_DNS_STUB:-100.100.100.100}
       - ${AGENTS_DNS_DHCP:-1.1.1.1}
     stdin_open: true
     tty: true
