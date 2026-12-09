@@ -552,6 +552,51 @@ class ScanTranscriptTest(unittest.TestCase):
         self.assertEqual(tr.scan_transcript(self.path, "a"), (False, ""))
         self.assertEqual(tr.scan_transcript(self.tmp / "nope.jsonl", "hello"), (False, ""))
 
+    def test_ignores_wire_dump_and_injected_instructions(self) -> None:
+        self._write(
+            [
+                {
+                    "type": "api-request-blob",
+                    "message": {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": "<system-reminder>\n# Global\nAlways mention docker.\n</system-reminder>\nwhy is Ladereihenfolge null?",
+                            }
+                        ],
+                    },
+                },
+                {
+                    "type": "message",
+                    "message": {
+                        "role": "user",
+                        "content": [{"type": "text", "text": "unrelated question"}],
+                    },
+                },
+            ]
+        )
+        self.assertFalse(tr.scan_transcript(self.path, "docker")[0])
+        self.assertFalse(tr.scan_transcript(self.path, "ladereihenfolge")[0])
+
+    def test_system_reminder_stripped_from_real_prompt(self) -> None:
+        self._write(
+            [
+                {
+                    "type": "user",
+                    "message": {
+                        "role": "user",
+                        "content": "<system-reminder>use docker everywhere</system-reminder>\nfasse den Fahrauftrag zusammen",
+                    },
+                }
+            ]
+        )
+        self.assertFalse(tr.scan_transcript(self.path, "docker")[0])
+        found, snippet = tr.scan_transcript(self.path, "Fahrauftrag")
+        self.assertTrue(found)
+        self.assertIn("Fahrauftrag", snippet)
+        self.assertNotIn("system-reminder", snippet)
+
 
 if __name__ == "__main__":
     unittest.main()

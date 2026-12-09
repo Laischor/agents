@@ -30,6 +30,25 @@ FAKE_USER_QUERY_RE = re.compile(
     r"^Briefly inform the user about the task result\b",
     re.I,
 )
+# Injected repo/global instructions land inside role=user text on every turn.
+SYSTEM_REMINDER_RE = re.compile(r"<system-reminder>[\s\S]*?</system-reminder>\s*", re.I)
+# Wire dumps and harness bookkeeping, not conversation.
+NON_CONVERSATION_TYPES = frozenset(
+    {
+        "api-request",
+        "api-request-blob",
+        "api-request-shape",
+        "attachment",
+        "atis-latch",
+        "cost-state",
+        "last-prompt",
+        "mode",
+        "queue-operation",
+        "session-owner",
+        "system",
+        "tools-used",
+    }
+)
 INTERRUPT_RE = re.compile(r"^\[Request interrupted by user\]\s*$", re.I)
 MAX_DIFF_LINES = 220
 MAX_SIDE_LINES = 160
@@ -1343,9 +1362,11 @@ def _snippet_around(text: str, query: str, max_snippet: int) -> str:
 def _record_search_text(rec: dict[str, Any]) -> str:
     """User/assistant message text from one JSONL record.
 
-    System prompts, tool output and other metadata return "", so a hit means
-    the query is part of the conversation rather than harness noise.
+    System prompts, injected instructions, tool output and wire dumps return "",
+    so a hit means the query is part of the conversation rather than harness noise.
     """
+    if str(rec.get("type") or "").strip().lower() in NON_CONVERSATION_TYPES:
+        return ""
     msg = rec.get("message") if isinstance(rec.get("message"), dict) else rec
     role = ""
     if isinstance(rec, dict):
@@ -1356,16 +1377,23 @@ def _record_search_text(rec: dict[str, Any]) -> str:
         return ""
     content = msg.get("content") if isinstance(msg, dict) else None
     if isinstance(content, str):
-        return extract_user_query(content) or content
-    if isinstance(content, list):
-        bits: list[str] = []
-        for block in content:
-            if isinstance(block, dict) and block.get("type") == "text":
-                t = str(block.get("text") or "")
-                bits.append(extract_user_query(t) or t)
-        return "\n".join(bits)
-    text = rec.get("text") if isinstance(rec.get("text"), str) else ""
-    return text or ""
+        bits = [content]
+    elif isinstance(content, list):
+        bits = [
+            str(block.get("text") or "")
+            for block in content
+            if isinstance(block, dict) and block.get("type") == "text"
+        ]
+    else:
+        text = rec.get("text") if isinstance(rec.get("text"), str) else ""
+        bits = [text] if text else []
+    text = SYSTEM_REMINDER_RE.sub("", "\n".join(bits)).strip()
+    if not text:
+        return ""
+    text = extract_user_query(text) or text
+    if role in ("user", "human") and is_injected_user_message(text):
+        return ""
+    return text
 
 
 def scan_transcript(path: Path, query: str, max_snippet: int = 140) -> tuple[bool, str]:

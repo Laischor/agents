@@ -2400,7 +2400,6 @@ def _history_blob(item: dict[str, Any]) -> str:
             cwd,
             name,
             str(item.get("agent") or ""),
-            str(item.get("native_id") or ""),
         ]
     ).lower()
 
