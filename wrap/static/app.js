@@ -41,6 +41,7 @@ const state = {
   es: null,
   diffOpen: false,
   attachments: [],
+  composerDrafts: {},
   pingSid: "",
   settings: false,
   catalog: {},
@@ -61,6 +62,7 @@ const state = {
 };
 
 const PENDING_KEY = "wrap.pending";
+const DRAFTS_KEY = "wrap.drafts";
 
 const prefsKey = (agent) => `wrap.prefs.${agent}`;
 
@@ -653,8 +655,7 @@ async function loadDiff(opts) {
     if (state.diffOpen) setDiffOpen(false);
     return;
   }
-  // Diff bodies are the expensive part (one git diff per changed file), so they
-  // are only requested when the pane is open or a turn asked for them.
+  // Diff bodies cost one git diff per file: only when pane open or turn asked.
   const wantDiffs = forced || state.diffOpen;
   try {
     let url = "/api/git?cwd=" + encodeURIComponent(cwd);
@@ -673,8 +674,7 @@ async function loadDiff(opts) {
     }
     if (state.diffOpen) renderGitDiff();
     if (!dirty && state.diffOpen) setDiffOpen(false);
-    // The pane is open but this response carries no diff bodies: fetch them
-    // once, so opening the pane stays instant while still filling in.
+    // Pane open but no bodies in this response: fetch them once.
     const wantsBody = Boolean(state.diff?.ok && (state.diff.files || []).length);
     const hasBody = wantsBody && (state.diff.files || []).some(
       (f) => f.diff || f.binary || f.truncated
@@ -713,8 +713,7 @@ function watchDiff() {
   loadDiff();
 }
 
-// A finished turn is the only moment the working tree can have changed, so the
-// server pushes it and this is the sole trigger — no interval polling.
+// Sole diff refresh trigger (server-pushed turn end); no polling.
 function onTurnEnd(ev) {
   let info = {};
   try {
@@ -786,8 +785,7 @@ function loadPrefsFor(agent) {
 }
 
 function writePrefsFor(agent, prefs) {
-  // Defaults only change from Settings. The new-session bar reads these
-  // but must not write them — a one-off model pick is not the new default.
+  // Defaults change only from Settings; the new-session bar must not write them.
   if (!agent || agent === "console") return;
   try {
     localStorage.setItem(
@@ -867,9 +865,7 @@ function fillSettings() {
 
 function titleFallbackState() {
   const t = state.catalog.title || {};
-  // No hardcoded model here: an invented "haiku" default is what made a
-  // configured fallback look like it had reset itself. Server state is the
-  // truth; absent that, show Off.
+  // No hardcoded model: server state is the truth, else Off.
   return {
     fallback: t.fallback || { agent: "", model: "" },
     fallbackKnown: Boolean(t.fallback),
@@ -906,9 +902,7 @@ function titleSettingsCard() {
   const modelLab = document.createElement("label");
   modelLab.append("Model");
   const modelSel = document.createElement("select");
-  // The configured model may be absent from a short/degenerate catalog (e.g. a
-  // cold opencode serve). Say so instead of silently snapping the select to its
-  // first option and then writing that wrong value back.
+  // Configured model may be missing from a short catalog: show it, don't snap to first option.
   const notice = document.createElement("p");
   notice.className = "lead title-catalog-note";
   notice.hidden = true;
@@ -974,8 +968,7 @@ function titleSettingsCard() {
     fillModels();
     save();
   });
-  // Guard: a select whose value never matched the saved model must not be
-  // written back unnoticed — that is how a setting appeared to reset itself.
+  // Never write back a select value that never matched the saved model.
   modelSel.addEventListener("change", () => {
     if (modelMissing) {
       modelMissing = false;
@@ -992,8 +985,7 @@ function openSettings() {
   fillSettings();
   applyChrome();
   closeMenu();
-  // The settings pane is exactly where a stale/short model list produces a
-  // wrong-looking model, so refresh the catalog as it opens.
+  // Refresh catalog on open; a stale list shows a wrong model here.
   loadCatalog({ fresh: true });
 }
 
@@ -1121,8 +1113,7 @@ function applyCatalog() {
   const cat = state.catalog[chatAgent()] || { models: [], effort: [], fast: false };
   const prefs = loadPrefsFor(chatAgent());
   const sess = state.session;
-  // Closed history peeks have empty model/effort — keep wrap prefs (e.g. Grok 4.6)
-  // instead of falling through to Cursor CLI "auto".
+  // History peeks have empty model/effort: keep wrap prefs, not Cursor "auto".
   const live = Boolean(sess && sess.live);
   const model = (live ? sess.model : "") || prefs.model || "";
   const effort = (live ? sess.effort : "") || prefs.effort || "";
@@ -1290,6 +1281,7 @@ function openDraft(opts = {}) {
     state.es.close();
     state.es = null;
   }
+  const prevKey = composerKey();
   state.settings = false;
   state.session = null;
   state.draft = true;
@@ -1298,7 +1290,7 @@ function openDraft(opts = {}) {
   else if (state.agent === "console") state.agent = "claude";
   if (opts.cwd) persistCwd(opts.cwd);
   applyCatalog();
-  clearAttachments();
+  swapComposerDraft(prevKey);
   $("log").innerHTML = `<div class="empty">Pick a project and agent, then send a message</div>`;
   setStatus("");
   applyChrome();
@@ -1314,11 +1306,12 @@ function clearMain() {
     state.es.close();
     state.es = null;
   }
+  const prevKey = composerKey();
   state.settings = false;
   state.session = null;
   state.draft = false;
   state.diffOpen = false;
-  clearAttachments();
+  swapComposerDraft(prevKey);
   applyChrome();
   renderSessions();
   watchDiff();
@@ -1345,6 +1338,14 @@ function isActiveRow(s) {
 
 function isWrapLive(s) {
   return Boolean(s?.live && s.id && !String(s.id).startsWith("h:"));
+}
+
+// Narrow skipped: input focus pops the on-screen keyboard.
+function focusChatAfterOpen() {
+  if (isNarrow() || isConsole() || state.diffOpen) return;
+  const el = $("input");
+  if ($("composer").hidden || el.disabled) return;
+  requestAnimationFrame(() => el.focus());
 }
 
 function sessionRow(s, onClick, onRemove) {
@@ -1377,7 +1378,10 @@ function sessionRow(s, onClick, onRemove) {
   btn.innerHTML = `<span class="sess-title">${highlightMatch(name, state.query)}</span><span class="sess-meta">${
     busy
   }${escapeHtml(bits.filter(Boolean).join(" · "))}</span>${snip}`;
-  btn.addEventListener("click", onClick);
+  btn.addEventListener("click", async () => {
+    await onClick();
+    focusChatAfterOpen();
+  });
   li.appendChild(btn);
   const native = s.native_id || s.cli_session || s.oc_id || s.hm_id;
   const wrapLive = isWrapLive(s);
@@ -1509,10 +1513,7 @@ function renderSessions() {
     empty.textContent = q || filterActive() ? "No matching sessions" : "No active sessions";
     ul.appendChild(empty);
   }
-  const openListed = (s) => {
-    if (s.live) attachSession(s.id);
-    else peekHistory(s);
-  };
+  const openListed = (s) => (s.live ? attachSession(s.id) : peekHistory(s));
   for (const s of [...pinnedLive, ...pinnedClosed]) {
     ul.appendChild(sessionRow(s, () => openListed(s)));
   }
@@ -1691,11 +1692,52 @@ function setProject(cwd) {
   watchDiff();
 }
 
+function keepOlderMessages(sess) {
+  const prev = state.session;
+  const start = Number(sess.msg_start) || 0;
+  if (!prev || prev.id !== sess.id || !start) return;
+  const known = prev.messages || [];
+  const knownStart = Number(prev.msg_start) || 0;
+  if (knownStart >= start || knownStart + known.length < start) return;
+  sess.messages = known.slice(0, start - knownStart).concat(sess.messages || []);
+  sess.msg_start = knownStart;
+}
+
+async function loadOlderMessages() {
+  const sess = state.session;
+  const before = Number(sess?.msg_start) || 0;
+  if (!sess || before <= 0 || state.loadingOlder || isConsole(sess)) return;
+  state.loadingOlder = true;
+  try {
+    const q = new URLSearchParams({ before: String(before) });
+    let url = `/api/sessions/${encodeURIComponent(sess.id)}/messages?${q}`;
+    if (String(sess.id).startsWith("h:")) {
+      q.set("agent", sess.agent);
+      q.set("native", sess.native_id);
+      q.set("cwd", sess.cwd);
+      url = `/api/history/messages?${q}`;
+    }
+    const page = await api(url);
+    const cur = state.session;
+    if (cur?.id !== sess.id || Number(cur.msg_start) !== before) return;
+    cur.messages = (page.messages || []).concat(cur.messages || []);
+    cur.msg_start = Number(page.msg_start) || 0;
+    renderMessages(mergeMessages(cur.messages));
+  } catch (err) {
+    setStatus(err.message || String(err));
+  } finally {
+    state.loadingOlder = false;
+  }
+}
+
 function renderSession(sess) {
   const switched = state.session?.id !== sess.id;
+  keepOlderMessages(sess);
+  const prevKey = composerKey();
   state.settings = false;
   state.session = sess;
   state.draft = false;
+  swapComposerDraft(prevKey);
   if (sess.agent && sess.agent !== "console") state.agent = sess.agent;
   persistCwd(sess.cwd || state.cwd);
   fillProjects();
@@ -1758,6 +1800,7 @@ function nearBottom(el, slack = 48) {
 function scrollAnchor(log) {
   const base = log.getBoundingClientRect().top;
   for (const el of log.children) {
+    if (!el.dataset.mid) continue;
     const r = el.getBoundingClientRect();
     if (r.bottom <= base + 1) continue;
     return { key: el.dataset.mid || "", delta: r.top - base };
@@ -1803,6 +1846,12 @@ function renderMessages(messages, opts = {}) {
         : "Waiting for the CLI transcript… send a message, bubbles show up here.";
     log.appendChild(empty);
     return;
+  }
+  if (Number(state.session?.msg_start) > 0) {
+    const more = document.createElement("div");
+    more.className = "older-hint";
+    more.textContent = `${state.session.msg_start} earlier messages · scroll up to load`;
+    log.appendChild(more);
   }
   for (const m of rows) {
     const el = document.createElement("article");
@@ -2368,6 +2417,7 @@ async function sendMessage(ev) {
     $("input").value = "";
     fitInput();
     clearAttachments();
+    persistDrafts();
     const sid = state.session.id;
     if (!state.pending[sid]) state.pending[sid] = [];
     const snap = snapshotUsers(state.session.messages || []);
@@ -2668,6 +2718,59 @@ function cmdkBack() {
   renderCmdk();
 }
 
+function composerKey() {
+  if (state.session?.id) return state.session.id;
+  return state.draft ? "new" : "";
+}
+
+// Active session's draft stays in the DOM; map holds only inactive ones.
+function swapComposerDraft(prevKey) {
+  const nextKey = composerKey();
+  if (prevKey === nextKey) return;
+  if (state.sending || state.spawning) return persistDrafts();
+  const text = $("input").value;
+  const attachments = state.attachments || [];
+  if (prevKey && (text || attachments.length)) state.composerDrafts[prevKey] = { text, attachments };
+  else clearAttachments();
+  const next = state.composerDrafts[nextKey] || { text: "", attachments: [] };
+  delete state.composerDrafts[nextKey];
+  $("input").value = next.text;
+  state.attachments = next.attachments;
+  renderAttach();
+  fitInput();
+}
+
+function persistDrafts() {
+  const strip = (d) => ({
+    text: d.text || "",
+    attachments: (d.attachments || []).map((a) => ({ path: a.path, mime: a.mime, name: a.name })),
+  });
+  const dump = {};
+  for (const [k, d] of Object.entries(state.composerDrafts)) dump[k] = strip(d);
+  const key = composerKey();
+  const text = $("input").value;
+  if (key && (text || state.attachments?.length)) dump[key] = strip({ text, attachments: state.attachments });
+  try {
+    sessionStorage.setItem(DRAFTS_KEY, JSON.stringify(dump));
+  } catch (_) {
+    /* ignore */
+  }
+}
+
+function loadDrafts() {
+  try {
+    const dump = JSON.parse(sessionStorage.getItem(DRAFTS_KEY) || "{}");
+    if (!dump || typeof dump !== "object") return;
+    for (const [k, d] of Object.entries(dump)) {
+      if (!d || typeof d !== "object") continue;
+      const attachments = Array.isArray(d.attachments) ? d.attachments.filter((a) => a?.path) : [];
+      state.composerDrafts[k] = { text: String(d.text || ""), attachments };
+    }
+  } catch (_) {
+    /* ignore */
+  }
+}
+
 function clearAttachments() {
   for (const a of state.attachments || []) {
     if (a.preview) URL.revokeObjectURL(a.preview);
@@ -2704,6 +2807,7 @@ function renderAttach() {
     chip.appendChild(btn);
     el.appendChild(chip);
   }
+  persistDrafts();
 }
 
 function fileToDataUrl(file) {
@@ -2810,7 +2914,14 @@ $("log").addEventListener("click", (e) => {
   e.preventDefault();
   onCodeCopy(btn);
 });
-$("log").addEventListener("scroll", hideToolHint, { passive: true });
+$("log").addEventListener(
+  "scroll",
+  () => {
+    hideToolHint();
+    if ($("log").scrollTop < 400) loadOlderMessages();
+  },
+  { passive: true },
+);
 $("agent").addEventListener("change", () => setAgent($("agent").value));
 $("project").addEventListener("change", () => setProject($("project").value));
 $("btn-console").addEventListener("click", async () => {
@@ -2871,7 +2982,10 @@ function fitInput() {
 }
 
 $("composer").addEventListener("submit", sendMessage);
-$("input").addEventListener("input", fitInput);
+$("input").addEventListener("input", () => {
+  fitInput();
+  persistDrafts();
+});
 window.addEventListener("resize", fitInput);
 $("input").addEventListener("keydown", (ev) => {
   if (ev.key === "Enter" && !ev.shiftKey) {
@@ -3147,6 +3261,7 @@ function connectAlerts() {
 
 applyChrome();
 loadPending();
+loadDrafts();
 syncFilterBtn();
 Promise.all([loadCatalog(), loadProjects(), loadHealth(), loadSessions()]).then(() => {
   const id = (location.hash || "#").slice(1);
@@ -3159,8 +3274,7 @@ setInterval(() => {
   if (document.hidden) return;
   loadHealth();
 }, 30000);
-// No session/ diff interval: both are refreshed by the session stream (sync and
-// turnend) plus explicit user actions, which is all that can change them.
+// No session/diff interval: stream sync/turnend plus user actions refresh both.
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) return;
   loadSessions();

@@ -19,8 +19,7 @@
 
 * {
   box-sizing: border-box;
-  /* Overlay bars hide; Linux Chromium then falls back to classic GTK widgets
-     (light Adwaita) on nested overflow:auto. Paint our own so dark mode holds. */
+  /* Own scrollbars: Linux Chromium falls back to light GTK ones on nested overflow. */
   scrollbar-width: thin;
   scrollbar-color: #555748 transparent;
 }
@@ -779,6 +778,7 @@ button:disabled { opacity: 0.4; cursor: not-allowed; }
 .msg .md th.r, .msg .md td.r { text-align: right; }
 .msg .md th.c, .msg .md td.c { text-align: center; }
 .empty { color: var(--muted); margin: auto; font-family: var(--font); font-size: 20px; }
+.older-hint { color: var(--muted); text-align: center; font-size: 12px; padding: 8px 0; }
 .busy-dot {
   width: 8px; height: 8px; border-radius: 50%; background: var(--accent-2);
   display: inline-block; margin-right: 6px; animation: pulse 1s infinite;

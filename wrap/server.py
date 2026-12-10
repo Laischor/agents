@@ -56,9 +56,7 @@ _ALERT_URGENT_RE = re.compile(
 )
 ALERT_SETTLE_SEC = 6.0
 ALERT_REPLAY_SEC = 45.0
-# How often a long-lived SSE stream writes a comment frame. A client that
-# disconnected only surfaces as a broken pipe when we actually write, so this
-# is what lets a closed tab tear down its thread instead of polling forever.
+# SSE comment-frame interval; dead clients only surface as broken pipe on write.
 STREAM_HEARTBEAT_SEC = 12.0
 BUSY_HOLD_SEC = 2.5
 CLAUDE_MODELS = [
@@ -85,8 +83,7 @@ PINNED: list[str] = []  # agent:native_id, most recently pinned last
 TITLES: dict[str, str] = {}
 _catalog_lock = threading.Lock()
 _catalog_cache: dict[str, Any] = {"at": 0.0, "data": None}
-# A "fresh" catalog still reuses a build this recent, so opening the settings
-# pane repeatedly cannot re-run the CLI model probes every time.
+# "fresh" catalog still reuses a build this recent (debounces CLI model probes).
 CATALOG_FRESH_DEBOUNCE_S = 20.0
 _send_q: dict[str, Queue[str | None]] = {}
 _send_buf: dict[str, list[str]] = {}
@@ -116,18 +113,12 @@ _alert_last: dict[str, float] = {}
 _alert_timers: dict[str, threading.Timer] = {}
 _alert_timer_lock = threading.Lock()
 
-# The session list is polled every 8 s and walks ~590 transcript files (103 ms,
-# mostly stats over the slow bind mount). It only changes when a turn starts or
-# ends, so it is cached; the generation stamp is bumped when that happens and
-# whenever the pin/hide sets are written.
+# Session list cache; generation bumps on turn start/end and pin/hide writes.
 HISTORY_TTL_S = 45.0
 _history_cache: dict[str, Any] = {"t": 0.0, "gen": -1, "rows": []}
 _history_gen = 0
 
-# Turn boundaries are inferred from the busy flag the sync stream already
-# computes. A turn that changed state emits "turnend" once its writes have
-# settled — that is the only moment the diff view has to refresh, so the client
-# no longer polls git at all.
+# Turn boundaries come from the stream's busy flag; "turnend" drives diff refresh.
 TURN_SETTLE_S = 2.0
 _turn_state: dict[str, dict[str, Any]] = {}
 _turn_lock = threading.Lock()
@@ -154,18 +145,11 @@ def turn_seq(sid: str) -> int:
 def turn_step(
     sid: str, busy: bool, fp: str, gen: Any
 ) -> tuple[bool, dict[str, Any] | None, Any]:
-    """Advance the turn state machine for one stream iteration.
-
-    Returns (session_list_changed, latest_turn_end, gen_when_turn_opened).
-    The turn-end is broadcast: it carries a sequence number that every attached
-    stream compares against its own high-water mark, so all tabs refresh rather
-    than whichever one happened to run the tick that detected the transition.
-    """
+    """@return (session_list_changed, latest_turn_end, gen_when_turn_opened) for one stream tick."""
     with _turn_lock:
         st = _turn_state.get(sid)
         if st is None:
-            # A turn already running when we attach: we cannot know whether it
-            # wrote anything, so assume it did. A spurious refresh is cheap.
+            # Turn already running at attach: assume it wrote something.
             st = {
                 "busy": busy,
                 "n": 1 if busy else 0,
@@ -178,9 +162,7 @@ def turn_step(
             }
             _turn_state[sid] = st
         bump_hist = False
-        # Order matters: the turn-opening branch resets the change counter, so it
-        # must run before this iteration's change is counted — otherwise the very
-        # first busy sample that carries the change would have it wiped again.
+        # Must run before counting this tick's change: turn-open resets the counter.
         if busy and not st.get("busy"):
             st["gen_start"] = gen
             st["n"] = 0
@@ -325,12 +307,7 @@ def push_alert(title: str, body: str, sid: str = "") -> dict[str, Any]:
 
 
 def install_cmux_shim() -> None:
-    """Copy wrap's cmux onto /usr/local/bin so wrap sessions skip the host bridge.
-
-    The wrap tree is often a read-only bind mount, so we cannot chmod/symlink
-    the source. Cursor also sanitizes PATH and drops WRAP_SESSION_ID — hooks
-    must hit this installed binary, which detects wrap via WRAP_SESSION_ID.
-    """
+    """Copy wrap's cmux onto /usr/local/bin (source is a read-only mount; Cursor strips PATH)."""
     shim_src = ROOT / "bin" / "cmux"
     dest = Path("/usr/local/bin/cmux")
     backup = Path("/usr/local/bin/cmux.agents-host")
@@ -598,8 +575,7 @@ def session_subagents(sess: dict[str, Any]) -> list[dict[str, Any]]:
 def session_choice(sess: dict[str, Any]) -> dict[str, Any] | None:
     agent = str(sess.get("agent") or "")
     if agent == "claude":
-        # Headless permissions come from can_use_tool, not jsonl (which would
-        # double-prompt AskUserQuestion and cannot be answered after -p exits).
+        # Headless permissions come from can_use_tool, not jsonl (double-prompts AskUserQuestion).
         return hl_choice(sess)
     return None
 
@@ -1643,8 +1619,7 @@ def oc_prompt(sess: dict[str, Any], text: str) -> None:
         effort=str(sess.get("effort") or ""),
         title=title,
     )
-    # OpenCode reads all of stdin when it is not a TTY (`await Bun.stdin.text()`).
-    # An open PIPE without EOF blocks forever — never create a session, never emit JSON.
+    # OpenCode reads stdin to EOF when not a TTY; an open PIPE blocks forever.
     proc = _hl_spawn(sid, args, cwd, _hl_env(sid), stdin=subprocess.DEVNULL)
     live_parts: list[dict[str, Any]] = []
     got_id = oc_id
@@ -1714,8 +1689,7 @@ def hermes_send_text(sess: dict[str, Any], text: str) -> None:
     if not hm_id:
         raise RuntimeError("no hermes session")
     cwd = Path(sess["cwd"])
-    # Hermes CLI default busy_input_mode is interrupt: a follow-up while
-    # working redirects the turn. wrap used to wait_idle (queue-until-done).
+    # Hermes busy_input_mode defaults to interrupt: a follow-up redirects the turn.
     if hm.session_busy(str(hm_id)):
         log(f"hermes interrupt {hm_id} for queued send")
         hm.abort(str(hm_id))
@@ -1927,11 +1901,7 @@ def _model_slug(text: str) -> bool:
 
 
 def pi_models() -> list[dict[str, str]]:
-    """`pi --list-models` prints a `provider model context max-out ...` table.
-
-    With no provider logged in it prints `No models available. Use /login ...`
-    instead of a table — never turn that prose into a fake provider/model.
-    """
+    """Parse the `pi --list-models` table; "No models available" prose yields nothing."""
     out: list[dict[str, str]] = [{"id": "", "label": "CLI default"}]
     seen: set[str] = set()
     for ln in run_lines(["pi", "--list-models"], timeout=30.0):
@@ -1952,19 +1922,12 @@ def pi_models() -> list[dict[str, str]]:
 
 
 def catalog(*, fresh: bool = False) -> dict[str, Any]:
-    """Model catalog. Cached 120 s; `fresh` bypasses it but stays debounced.
-
-    A cold `opencode serve` makes `oc.providers()` return a single placeholder
-    entry, and the CLI fallback then costs a few seconds — so callers that need
-    a trustworthy model list (the settings pane) ask for a fresh one instead of
-    silently showing whatever the 120 s cache froze.
-    """
+    """Model catalog, cached 120 s; `fresh` bypasses the cache but stays debounced."""
     now = time.time()
     with _catalog_lock:
         cached = _catalog_cache["data"]
         age = now - float(_catalog_cache["at"] or 0.0)
-        # Even a fresh request reuses a very recent build, so repeated pane opens
-        # cannot hammer the CLIs.
+        # Fresh requests still reuse a very recent build.
         if cached and age < (CATALOG_FRESH_DEBOUNCE_S if fresh else 120.0):
             return _catalog_with_title(cached)
 
@@ -1978,13 +1941,10 @@ def catalog(*, fresh: bool = False) -> dict[str, Any]:
     oc_models = oc.providers(HOST_PROJECTS if HOST_PROJECTS.is_dir() else None)
     oc_stale = False
     if len(oc_models) <= 1:
-        # Cold `opencode serve`: providers() gives nothing, so fall back to the
-        # CLI. Log it — a silently short model list is what makes the settings
-        # pane look like it lost its configured model.
+        # Cold `opencode serve` returns nothing; fall back to the CLI.
         log("catalog: opencode serve cold, probing CLI for models")
         oc_models.extend(parse_labeled_models(run_lines(["opencode", "models"])))
-        # Still nothing useful: the list cannot be trusted, say so instead of
-        # letting the UI imply the configured model no longer exists.
+        # Still nothing: mark the list untrusted.
         oc_stale = len(oc_models) <= 1
     hermes_models = [{"id": "", "label": "Gateway default"}]
     if hermes_on():
@@ -2109,11 +2069,59 @@ def session_public(sess: dict[str, Any]) -> dict[str, Any]:
         "busy": busy,
         "subagents": subagents,
         "choice": choice,
-        "messages": messages,
+        **message_window(messages),
         "queued": queued_sends(sess["id"]),
         "live": live,
         "pinned": native_is_pinned(*native_key(sess)),
     }
+
+
+MSG_WINDOW = 60
+MSG_CACHE_MAX = 16
+_msg_cache: dict[str, tuple[tuple[int, int], list[dict[str, Any]]]] = {}
+
+
+def message_window(
+    msgs: list[dict[str, Any]], before: int | None = None, limit: int = MSG_WINDOW
+) -> dict[str, Any]:
+    """@return the `limit` messages ending at `before` plus their absolute start index."""
+    end = len(msgs) if before is None else max(0, min(before, len(msgs)))
+    start = max(0, end - max(1, limit))
+    return {"messages": msgs[start:end], "msg_start": start, "msg_total": len(msgs)}
+
+
+def window_args(qs: dict[str, list[str]]) -> tuple[int | None, int]:
+    """@return (before, limit) parsed from ?before=&limit=."""
+    try:
+        before = int((qs.get("before") or [""])[0])
+    except ValueError:
+        before = None
+    try:
+        limit = int((qs.get("limit") or [""])[0])
+    except ValueError:
+        limit = MSG_WINDOW
+    return before, max(1, min(limit, 500))
+
+
+def parse_transcript_cached(agent: str, path: Path) -> list[dict[str, Any]]:
+    """@return all parsed messages; callers must not mutate them (shared cache)."""
+    try:
+        st = path.stat()
+    except OSError:
+        return []
+    stamp = (st.st_mtime_ns, st.st_size)
+    key = f"{agent}:{path}"
+    with _lock:
+        hit = _msg_cache.get(key)
+    if hit and hit[0] == stamp:
+        return hit[1]
+    msgs = tr.parse_jsonl(agent, path, limit=sys.maxsize)
+    with _lock:
+        _msg_cache.pop(key, None)
+        _msg_cache[key] = (stamp, msgs)
+        while len(_msg_cache) > MSG_CACHE_MAX:
+            _msg_cache.pop(next(iter(_msg_cache)))
+    return msgs
 
 
 def load_messages(sess: dict[str, Any]) -> list[dict[str, Any]]:
@@ -2133,7 +2141,7 @@ def load_messages(sess: dict[str, Any]) -> list[dict[str, Any]]:
     path = ensure_transcript(sess)
     if not path:
         return []
-    return tr.parse_jsonl(sess["agent"], path)
+    return parse_transcript_cached(sess["agent"], path)
 
 
 def fingerprint(sess: dict[str, Any]) -> str:
@@ -2491,8 +2499,7 @@ def search_history(query: str, limit: int = 40) -> list[dict[str, Any]]:
         _fill_history_title(row)
         key = (str(row.get("agent") or ""), str(row.get("native_id") or ""))
         row["pinned"] = key in pinned
-    # Title matches describe the session; body matches only mention the query.
-    # Rank title hits first so a search reads as relevant, not as noise.
+    # Title hits rank before body hits.
     hits.sort(
         key=lambda item: (
             not item.get("pinned"),
@@ -2563,6 +2570,20 @@ def session_mutate_paths(sid: str, cwd: Path) -> list[str]:
     return tr.touched_paths_jsonl(path)
 
 
+def history_messages(agent: str, native_id: str, cwd: Path) -> list[dict[str, Any]]:
+    """@return all messages of a closed native session."""
+    if agent not in AGENTS:
+        raise ValueError(f"unknown agent: {agent}")
+    if agent == "opencode":
+        return oc.list_messages(native_id, cwd)
+    if agent == "hermes":
+        return hm.list_messages(native_id) or []
+    path = history_transcript(agent, cwd, native_id)
+    if not path:
+        raise KeyError(native_id)
+    return parse_transcript_cached(agent, path)
+
+
 def history_public(agent: str, native_id: str, cwd: Path) -> dict[str, Any]:
     """Read a closed native session without starting the CLI."""
     if agent not in AGENTS:
@@ -2584,7 +2605,7 @@ def history_public(agent: str, native_id: str, cwd: Path) -> dict[str, Any]:
         if not path:
             raise KeyError(native_id)
         transcript = str(path)
-        messages = tr.parse_jsonl(agent, path)
+        messages = parse_transcript_cached(agent, path)
         title = (
             tr.native_session_title(
                 agent,
@@ -2615,7 +2636,7 @@ def history_public(agent: str, native_id: str, cwd: Path) -> dict[str, Any]:
         "busy": False,
         "subagents": [],
         "choice": None,
-        "messages": messages,
+        **message_window(messages),
         "live": False,
         "pinned": native_is_pinned(agent, native_id),
     }
@@ -2985,6 +3006,13 @@ class Handler(BaseHTTPRequestHandler):
                 cwd = safe_cwd(str((qs.get("cwd") or [""])[0] or ""))
                 st, raw, ct = json_bytes(history_public(agent, native, cwd))
                 return self._send(st, raw, ct)
+            if path == "/api/history/messages":
+                agent = str((qs.get("agent") or [""])[0] or "")
+                native = str((qs.get("native") or [""])[0] or "").strip()
+                cwd = safe_cwd(str((qs.get("cwd") or [""])[0] or ""))
+                msgs = history_messages(agent, native, cwd)
+                st, raw, ct = json_bytes(message_window(msgs, *window_args(qs)))
+                return self._send(st, raw, ct)
             if path == "/api/git":
                 cwd = safe_cwd((qs.get("cwd") or [""])[0])
                 sid = str((qs.get("sid") or [""])[0] or "").strip()
@@ -3020,6 +3048,11 @@ class Handler(BaseHTTPRequestHandler):
             m = re.fullmatch(r"/api/sessions/([^/]+)/stream", path)
             if m:
                 return self._stream(m.group(1))
+            m = re.fullmatch(r"/api/sessions/([^/]+)/messages", path)
+            if m:
+                msgs = load_messages(get_session(m.group(1)))
+                st, raw, ct = json_bytes(message_window(msgs, *window_args(qs)))
+                return self._send(st, raw, ct)
             m = re.fullmatch(r"/api/sessions/([^/]+)", path)
             if m:
                 sess = get_session(m.group(1))
@@ -3271,8 +3304,7 @@ class Handler(BaseHTTPRequestHandler):
             self._console_stream(sid)
             return
         last = ""
-        # Every attached stream tracks which turn-end it has already reported, so
-        # a transition detected by one tab reaches all of them.
+        # Per-stream high-water mark so every tab sees each turn-end.
         seen_seq = turn_seq(sid)
         last_beat = time.time()
         try:
@@ -3320,11 +3352,8 @@ class Handler(BaseHTTPRequestHandler):
                 if turn_end and int(turn_end.get("seq") or 0) > seen_seq:
                     seen_seq = int(turn_end["seq"])
                     ws.invalidate(gen_start)
-                    # Only the stream that ran the transition invalidates; the
-                    # others just refresh off the broadcast.
                     self._sse("turnend", {"sid": sid, **turn_end})
-                # Heartbeat so a vanished client raises BrokenPipeError instead
-                # of leaving this loop (and its thread + socket) alive forever.
+                # Heartbeat: a vanished client only raises BrokenPipeError on write.
                 now = time.time()
                 if now - last_beat >= STREAM_HEARTBEAT_SEC:
                     last_beat = now
