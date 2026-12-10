@@ -566,18 +566,13 @@ def _jsonl_tail_records(path: Path, max_bytes: int = 262144) -> list[dict[str, A
 
 
 def claude_turn_open(path: Path) -> bool:
-    """True while Claude still owes work after the last real user prompt.
-
-    A text-only assistant message closes the turn. Tool calls, tool-result
-    user rows, or a prompt with no assistant yet keep it open. Claude's Stop
-    hook fires after every response — including mid-task — so pane scraping
-    alone is not enough.
-    """
+    """True while Claude still owes work after the last real user prompt."""
     if not path or not path.is_file():
         return False
     in_turn = False
     for rec in _jsonl_tail_records(path):
-        if rec.get("isSidechain") or rec.get("isMeta"):
+        # queueTranscriptOnly: recorded after the turn, never sent to the model
+        if rec.get("isSidechain") or rec.get("isMeta") or rec.get("queueTranscriptOnly"):
             continue
         typ = rec.get("type")
         msg = rec.get("message") or {}
@@ -769,8 +764,7 @@ def parse_jsonl(agent: str, path: Path, limit: int = 300) -> list[dict[str, Any]
 TASK_ID_RE = re.compile(r"<task-id>([^<]+)</task-id>")
 TASK_STATUS_RE = re.compile(r"<status>([^<]+)</status>")
 SUBAGENT_DONE = frozenset({"completed", "killed", "failed", "stopped", "cancelled", "error"})
-# Sidecar jsonl goes quiet if the child died without a task-notification.
-# Parent jsonl stays idle the whole time a child runs, so only the sidecar mtime counts.
+# Only the sidecar mtime counts: the parent jsonl stays idle while a child runs.
 SUBAGENT_STALE_SEC = 45 * 60
 _SUBAGENT_CACHE: dict[str, tuple[int, int, tuple[tuple[str, str, bool], ...]]] = {}
 
@@ -836,13 +830,7 @@ def _scan_claude_subagents(path: Path) -> tuple[tuple[str, str, bool], ...]:
 
 
 def claude_subagents(path: Path) -> list[dict[str, Any]]:
-    """Subagents still running according to a Claude parent jsonl.
-
-    Launch: toolUseResult.status == async_launched.
-    Resume: SendMessage to that agentId.
-    Stop: task-notification / toolUseResult status completed|killed|failed.
-    .meta.json has no status — do not use it.
-    """
+    """Running subagents from a Claude parent jsonl (.meta.json has no status)."""
     if not path.is_file():
         return []
     try:
@@ -1360,11 +1348,7 @@ def _snippet_around(text: str, query: str, max_snippet: int) -> str:
 
 
 def _record_search_text(rec: dict[str, Any]) -> str:
-    """User/assistant message text from one JSONL record.
-
-    System prompts, injected instructions, tool output and wire dumps return "",
-    so a hit means the query is part of the conversation rather than harness noise.
-    """
+    """User/assistant text of one JSONL record; "" for harness noise."""
     if str(rec.get("type") or "").strip().lower() in NON_CONVERSATION_TYPES:
         return ""
     msg = rec.get("message") if isinstance(rec.get("message"), dict) else rec
@@ -1397,11 +1381,7 @@ def _record_search_text(rec: dict[str, Any]) -> str:
 
 
 def scan_transcript(path: Path, query: str, max_snippet: int = 140) -> tuple[bool, str]:
-    """Case-insensitive search of user/assistant message text in a JSONL transcript.
-
-    Tool output and metadata are ignored: the search answers "which session
-    talked about this", not "which session's files contained this".
-    """
+    """Case-insensitive search of user/assistant text in a JSONL transcript."""
     q = (query or "").lower()
     if len(q) < 2 or not path.is_file():
         return False, ""

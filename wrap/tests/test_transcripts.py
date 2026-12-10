@@ -1,13 +1,4 @@
-"""Tests for wrap.transcripts: JSONL parsers, diffs, titles, transcript lookup.
-
-Run from the repo root:
-
-    python3 -m unittest discover -s wrap/tests -t wrap -v
-
-or directly:
-
-    python3 wrap/tests/test_transcripts.py
-"""
+"""Tests for wrap.transcripts; run: python3 -m unittest discover -s wrap/tests -t wrap"""
 
 from __future__ import annotations
 
@@ -358,6 +349,42 @@ class ClaudeParseTest(unittest.TestCase):
             ],
         )
         self.assertEqual(tr.parse_jsonl("claude", self.path), [])
+
+    def test_turn_open_until_text_answer(self) -> None:
+        write_jsonl(
+            self.path,
+            [
+                {"type": "user", "message": {"role": "user", "content": "frage"}},
+                {"type": "assistant", "message": {"role": "assistant", "content": [
+                    {"type": "tool_use", "name": "Read", "input": {}}]}},
+            ],
+        )
+        self.assertTrue(tr.claude_turn_open(self.path))
+
+    def test_turn_closed_after_transcript_only_notification(self) -> None:
+        write_jsonl(
+            self.path,
+            [
+                {"type": "user", "message": {"role": "user", "content": "frage"}},
+                {"type": "assistant", "message": {"role": "assistant", "content": [
+                    {"type": "text", "text": "antwort"}]}},
+                {"type": "user", "origin": {"kind": "task-notification"}, "queueTranscriptOnly": True,
+                 "message": {"role": "user", "content": "<task-notification>done</task-notification>"}},
+            ],
+        )
+        self.assertFalse(tr.claude_turn_open(self.path))
+
+    def test_turn_open_after_live_notification(self) -> None:
+        write_jsonl(
+            self.path,
+            [
+                {"type": "assistant", "message": {"role": "assistant", "content": [
+                    {"type": "text", "text": "antwort"}]}},
+                {"type": "user", "origin": {"kind": "task-notification"},
+                 "message": {"role": "user", "content": "<task-notification>done</task-notification>"}},
+            ],
+        )
+        self.assertTrue(tr.claude_turn_open(self.path))
 
 
 class CursorParseTest(unittest.TestCase):
